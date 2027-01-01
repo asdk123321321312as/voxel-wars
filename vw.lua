@@ -28,11 +28,11 @@ end
 local function clamp(v, a, b) return math.min(math.max(v, a), b) end
 local function round(n) return math.floor(n + 0.5) end
 local function lower(s) return string.lower(tostring(s)) end
-local function normalize(s) return lower(s):gsub("[%s_%-]", "") end
 
 -- ── конфиг ─────────────────────────────────────────────────────────
 local Config = {
 	ESP = false,
+	ESPBots = true,
 	ESPBox = true,
 	ESPName = true,
 	ESPHealth = true,
@@ -40,9 +40,6 @@ local Config = {
 	ESPDist = 600,
 	IgnoreAllies = true,
 	InfAmmo = false,
-	SkinOn = false,
-	SkinWeapon = "Current",
-	Skin = "Default",
 	FOVOn = false,
 	FOVProtect = true,
 }
@@ -129,36 +126,69 @@ local function isAlly(plr)
 	return false
 end
 
+local ALLY_PAT   = "ally|friendly|teammate|allies|ours|blue_team|team1"
+local ENEMY_PAT  = "enemy|enemies|hostile|opponent|red_team|team2"
+
+local function isAllyModel(model)
+	local mine = teamKey(LP)
+	if mine then
+		for _, name in ipairs({ "Team", "TeamName", "TeamId" }) do
+			local a = model:GetAttribute(name)
+			if a ~= nil then
+				local v = tostring(a)
+				if mine == ("a:" .. v) or mine == ("c:" .. v) or mine:find(v, 1, true) then
+					return true
+				end
+			end
+		end
+	end
+	local p = model.Parent
+	local guard = 0
+	while p and p ~= workspace and guard < 5 do
+		local n = lower(p.Name)
+		if n:match(ALLY_PAT) then return true end
+		if n:match(ENEMY_PAT) then return false end
+		p = p.Parent
+		guard += 1
+	end
+	local n = lower(model.Name)
+	if n:match(ALLY_PAT) then return true end
+	if n:match(ENEMY_PAT) then return false end
+	return false
+end
+
 -- ── ESP ────────────────────────────────────────────────────────────
 local ESP = { data = {} }
+local ENEMY_FILL = Color3.fromRGB(52, 132, 255)
+local ENEMY_OUT  = Color3.fromRGB(128, 186, 255)
+local ENEMY_TEXT = Color3.fromRGB(224, 238, 255)
 
-local function destroyESP(plr)
-	local d = ESP.data[plr]
+local function destroyESP(char)
+	local d = ESP.data[char]
 	if not d then return end
 	if d.hl then d.hl:Destroy() end
 	if d.bb then d.bb:Destroy() end
-	ESP.data[plr] = nil
+	ESP.data[char] = nil
 end
 
 local function destroyAllESP()
-	for plr in pairs(ESP.data) do destroyESP(plr) end
+	for char in pairs(ESP.data) do destroyESP(char) end
 end
 
-local function buildESP(plr)
-	local ch = plr.Character
-	if not ch then return end
-	local hrp = ch:FindFirstChild("HumanoidRootPart") or ch:FindFirstChild("Head")
-	local hum = ch:FindFirstChildOfClass("Humanoid")
+local function buildESP(char, displayName, isBot)
+	if ESP.data[char] then return end
+	local hrp = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head")
+	local hum = char:FindFirstChildOfClass("Humanoid")
 	if not hrp or not hum then return end
 
 	local hl = new("Highlight", {
-		FillColor = Color3.fromRGB(255, 62, 62),
-		FillTransparency = 0.62,
-		OutlineColor = Color3.fromRGB(255, 120, 120),
+		FillColor = ENEMY_FILL,
+		FillTransparency = isBot and 0.5 or 0.62,
+		OutlineColor = ENEMY_OUT,
 		OutlineTransparency = 0.15,
 		DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
-		Adornee = ch,
-		Parent = ch,
+		Adornee = char,
+		Parent = char,
 	})
 
 	local bb = new("BillboardGui", {
@@ -168,7 +198,7 @@ local function buildESP(plr)
 		AlwaysOnTop = true,
 		MaxDistance = 1500,
 		Adornee = hrp,
-		Parent = ch,
+		Parent = char,
 	})
 
 	local name = new("TextLabel", {
@@ -176,9 +206,9 @@ local function buildESP(plr)
 		BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBold,
 		TextSize = 12,
-		TextColor3 = Color3.fromRGB(255, 235, 235),
+		TextColor3 = isBot and Color3.fromRGB(190, 214, 255) or ENEMY_TEXT,
 		TextStrokeTransparency = 0.3,
-		Text = plr.DisplayName,
+		Text = (isBot and "[NPC] " or "") .. displayName,
 		Parent = bb,
 	})
 
@@ -203,30 +233,32 @@ local function buildESP(plr)
 		BackgroundTransparency = 1,
 		Font = Enum.Font.Gotham,
 		TextSize = 11,
-		TextColor3 = Color3.fromRGB(200, 200, 210),
+		TextColor3 = Color3.fromRGB(190, 214, 245),
 		TextStrokeTransparency = 0.4,
 		Text = "",
 		Parent = bb,
 	})
 
-	ESP.data[plr] = { hl = hl, bb = bb, name = name, sub = sub, barFill = barFill, barBg = barBg }
+	ESP.data[char] = { hl = hl, bb = bb, name = name, sub = sub, barFill = barFill, barBg = barBg, isBot = isBot }
 end
 
 local function updateESP()
-	for plr, d in pairs(ESP.data) do
-		local ch = plr.Character
-		local hrp = ch and (ch:FindFirstChild("HumanoidRootPart") or ch:FindFirstChild("Head"))
-		local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	for char, d in pairs(ESP.data) do
+		local hrp = char.Parent and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head"))
+		local hum = char.Parent and char:FindFirstChildOfClass("Humanoid")
 
-		if not ch or not hrp or not hum then
-			destroyESP(plr)
+		if not hrp or not hum then
+			destroyESP(char)
 			continue
 		end
 
-		if Config.IgnoreAllies and isAlly(plr) then
-			d.hl.Enabled = false
-			d.bb.Enabled = false
-			continue
+		if Config.IgnoreAllies then
+			local ally = d.isBot and isAllyModel(char) or (Players:GetPlayerFromCharacter(char) and isAlly(Players:GetPlayerFromCharacter(char)))
+			if ally then
+				d.hl.Enabled = false
+				d.bb.Enabled = false
+				continue
+			end
 		end
 
 		local dist = round((hrp.Position - Camera.CFrame.Position).Magnitude)
@@ -240,19 +272,44 @@ local function updateESP()
 		d.bb.Enabled = true
 		d.name.Visible = Config.ESPName
 		d.barBg.Visible = Config.ESPHealth
+		d.hl.FillColor = ENEMY_FILL
 
 		local ratio = clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
 		d.barFill.Size = UDim2.new(ratio, 0, 1, 0)
 		d.barFill.BackgroundColor3 = Color3.fromRGB(255, 60, 60):Lerp(Color3.fromRGB(90, 220, 120), ratio)
-		d.hl.FillColor = Color3.fromRGB(255, 62, 62)
 
-		local tool = ch:FindFirstChildOfClass("Tool")
 		local parts = {}
-		if Config.ESPWeapon and tool then table.insert(parts, tool.Name) end
+		if Config.ESPWeapon then
+			local tool = char:FindFirstChildOfClass("Tool")
+			if tool then table.insert(parts, tool.Name) end
+		end
 		if hum.Health <= 0 then table.insert(parts, "DOWN") end
 		table.insert(parts, dist .. "m")
 		d.sub.Text = table.concat(parts, " · ")
 	end
+end
+
+local botCache, botAt = {}, 0
+
+local function scanBots()
+	local now = os.clock()
+	if now - botAt < 0.5 and #botCache > 0 then return botCache end
+	botAt = now
+	botCache = {}
+	local function walk(c, depth)
+		if depth < 0 then return end
+		for _, d in ipairs(c:GetChildren()) do
+			if d:IsA("Model") then
+				local hum = d:FindFirstChildOfClass("Humanoid")
+				if hum and hum.Health > 0 and not Players:GetPlayerFromCharacter(d) then
+					if #botCache < 80 then table.insert(botCache, d) end
+				end
+			end
+			if d:IsA("Model") or d:IsA("Folder") then walk(d, depth - 1) end
+		end
+	end
+	walk(workspace, 3)
+	return botCache
 end
 
 local function espTick()
@@ -260,14 +317,24 @@ local function espTick()
 		if next(ESP.data) then destroyAllESP() end
 		return
 	end
+
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr ~= LP and plr.Character then
 			local ch = plr.Character
-			if ch:FindFirstChildOfClass("Humanoid") and not ESP.data[plr] then
-				buildESP(plr)
+			if ch:FindFirstChildOfClass("Humanoid") then
+				buildESP(ch, plr.DisplayName, false)
 			end
 		end
 	end
+
+	if Config.ESPBots then
+		for _, model in ipairs(scanBots()) do
+			if not ESP.data[model] then
+				buildESP(model, (model.Name:gsub("%s*%b()", ""):gsub("_", " ")), true)
+			end
+		end
+	end
+
 	updateESP()
 end
 
@@ -278,7 +345,6 @@ local function fovTarget(base)
 	if not Config.FOVOn then return base end
 	local m = FOV.mult
 	if Config.FOVProtect then
-		-- при сильном зуме (оптика/ADS) плавно сводим множитель к 1
 		local f = clamp((base - 20) / 25, 0, 1)
 		m = 1 + (m - 1) * f
 	end
@@ -336,14 +402,37 @@ local function setFOV(on)
 end
 
 -- ── self revive (H) ────────────────────────────────────────────────
-local REVIVE_PAT = "reviv|resurrect|defib|getup|redeploy|knock|down|medic|selfres|self_rev"
-local reviveRemotes = {}
+local STRICT_PAT = "reviv|resurrect|defib|getup|redeploy|knock|down|medic|selfrev|self_rev|respawn"
+local LOOSE_PAT  = "rev|heal|hp|health|spawn|state|char|player|med|get|body"
 
-local function scanReviveRemotes()
-	reviveRemotes = {}
-	for _, d in ipairs(RS:GetDescendants()) do
-		if d:IsA("RemoteEvent") and lower(d.Name):match(REVIVE_PAT) then
-			table.insert(reviveRemotes, d)
+local reviveCache = { list = {}, at = 0 }
+local reviveBusy = false
+
+local function gatherRemotes(pat)
+	local out = {}
+	local function scan(container, depth)
+		if not container or depth < 0 then return end
+		for _, d in ipairs(container:GetChildren()) do
+			if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
+				if lower(d.Name):match(pat) then table.insert(out, d) end
+			end
+			if depth > 0 then scan(d, depth - 1) end
+		end
+	end
+	scan(RS, 6)
+	scan(workspace, 3)
+	scan(LP, 3)
+	scan(LP:FindFirstChild("PlayerGui"), 3)
+	return out
+end
+
+local function fireRemote(r, ch, hum)
+	local packs = { {}, { LP }, { ch }, { hum }, { "revive" }, { "Revive" }, { LP, ch }, { true } }
+	for _, a in ipairs(packs) do
+		if r:IsA("RemoteEvent") then
+			pcall(function() r:FireServer(table.unpack(a)) end)
+		else
+			task.spawn(function() pcall(function() r:InvokeServer(table.unpack(a)) end) end)
 		end
 	end
 end
@@ -351,13 +440,21 @@ end
 local function findReviveButton()
 	local pg = LP:FindFirstChild("PlayerGui")
 	if not pg then return nil end
+	local loose, centered
 	for _, d in ipairs(pg:GetDescendants()) do
-		if d:IsA("GuiButton") and d.Visible and d.AbsoluteSize.X > 10 then
+		if d:IsA("GuiButton") and d.Visible and d.AbsoluteSize.X > 24 and d.AbsoluteSize.Y > 10 then
 			local t = lower(d.Name)
 			if d:IsA("TextButton") then t = t .. " " .. lower(d.Text) end
-			if t:match(REVIVE_PAT) then return d end
+			if t:match(STRICT_PAT) then return d end
+			if t:match(LOOSE_PAT) and not loose then loose = d end
+			if not centered and d.AbsoluteSize.X > 80 then
+				local vp = Camera.ViewportSize
+				local c = d.AbsolutePosition + d.AbsoluteSize / 2
+				if math.abs(c.X - vp.X / 2) < vp.X * 0.35 and c.Y > vp.Y * 0.4 then centered = d end
+			end
 		end
 	end
+	return loose or centered
 end
 
 local function clickButton(btn)
@@ -381,78 +478,69 @@ local function isDowned()
 	return false
 end
 
-local reviveBusy = false
-
 local function selfRevive(quiet)
 	if reviveBusy then return end
 	reviveBusy = true
 	task.spawn(function()
-		local ch, hum = LP.Character, nil
-		if ch then hum = ch:FindFirstChildOfClass("Humanoid") end
-
-		if #reviveRemotes == 0 then scanReviveRemotes() end
-
-		local sent = 0
-		for _, r in ipairs(reviveRemotes) do
-			pcall(function() r:FireServer() end)
-			pcall(function() r:FireServer(LP) end)
-			if ch then
-				pcall(function() r:FireServer(ch) end)
-				if hum then pcall(function() r:FireServer(hum) end) end
-			end
-			sent += 1
-		end
+		local ch = LP.Character
+		local hum = ch and ch:FindFirstChildOfClass("Humanoid")
 
 		local btn = findReviveButton()
 		if btn then clickButton(btn) end
 
+		if ch then
+			for _, d in ipairs(ch:GetDescendants()) do
+				if d:IsA("ProximityPrompt") then
+					pcall(function() d:InputHoldBegin() end)
+					task.wait(0.1)
+					pcall(function() d:InputHoldEnd() end)
+				end
+			end
+			local tool = ch:FindFirstChildOfClass("Tool")
+			if tool then pcall(function() tool:Activate() end) end
+		end
+
+		if #reviveCache.list == 0 or os.clock() - reviveCache.at > 10 then
+			reviveCache.list = gatherRemotes(STRICT_PAT)
+			reviveCache.at = os.clock()
+		end
+		local sent = 0
+		for _, r in ipairs(reviveCache.list) do
+			fireRemote(r, ch, hum)
+			sent += 1
+		end
+
+		if sent == 0 then
+			local loose = gatherRemotes(LOOSE_PAT)
+			for _, r in ipairs(loose) do
+				fireRemote(r, ch, hum)
+				sent += 1
+			end
+			reviveCache.list = loose
+			reviveCache.at = os.clock()
+		end
+
+		if hum and hum.Health <= 0 then
+			pcall(function() hum.Health = hum.MaxHealth end)
+		end
+
 		if not quiet then
 			if sent > 0 or btn then
-				notify("Revive → отправлено (" .. sent .. " remote)")
+				notify("Revive → " .. sent .. " remote" .. (btn and " + кнопка" or ""))
 			else
-				notify("Revive remote не найден", Color3.fromRGB(255, 120, 120))
+				notify("Revive: целей не найдено", Color3.fromRGB(255, 120, 120))
 			end
 		end
-		task.wait(0.35)
+
+		task.wait(0.5)
+		if not quiet and isDowned() then
+			notify("Не встал — нажми H ещё раз", Color3.fromRGB(255, 170, 90))
+		end
 		reviveBusy = false
 	end)
 end
 
--- ── скинченджер ────────────────────────────────────────────────────
-local WEAPONS = {
-	"Current", "GX-36", "K-433", "BT-762", "MX-65", "SK-556", "RN-545", "VR-30", "KA-4",
-	"PD-46", "TK-17", "CQ-10", "HM-45", "SP-44", "PX-9", "KP-50",
-	"MR-14", "GV-12", "KR-54", "QS-9", "FS-16",
-	"VX-50", "RX-10", "SC-11", "LR-7",
-	"TX-14", "PA-12", "RK-18",
-	"GR-240", "HB-100", "BX-110", "HX-83", "KT-8", "NX-68", "MG-60",
-	"SV-20", "HC-7", "ZK-10", "DR-27", "SO-2", "SP-17",
-}
-
-local SKINS = {
-	{ name = "Default",   color = nil },
-	{ name = "Carbon",    color = Color3.fromRGB(28, 28, 32),   material = Enum.Material.SmoothPlastic },
-	{ name = "Chrome",    color = Color3.fromRGB(205, 208, 214), material = Enum.Material.Metal },
-	{ name = "Gold",      color = Color3.fromRGB(220, 172, 60),  material = Enum.Material.Metal },
-	{ name = "Neon",      color = Color3.fromRGB(150, 80, 255),  material = Enum.Material.Neon },
-	{ name = "Desert",    color = Color3.fromRGB(190, 165, 115) },
-	{ name = "Arctic",    color = Color3.fromRGB(232, 238, 244) },
-	{ name = "Blood",     color = Color3.fromRGB(140, 26, 26) },
-	{ name = "Void",      color = Color3.fromRGB(10, 10, 13),   material = Enum.Material.SmoothPlastic },
-	{ name = "Toxic",     color = Color3.fromRGB(120, 220, 80) },
-}
-
-local Skin = { applied = nil, modelCache = {}, lastGun = nil }
-
-local function isWeaponName(n)
-	local nn = normalize(n)
-	for _, w in ipairs(WEAPONS) do
-		local wn = normalize(w)
-		if wn ~= "" and (nn == wn or nn:find(wn, 1, true)) then return true end
-	end
-	return false
-end
-
+-- ── видмодель (для аммо-скана) ─────────────────────────────────────
 local function findViewmodel()
 	local function search(container)
 		for _, d in ipairs(container:GetDescendants()) do
@@ -476,194 +564,72 @@ local function findViewmodel()
 	return nil
 end
 
-local function findGunModel(vm)
-	if not vm then return nil end
-	local best, bestScore = nil, -1
-	for _, d in ipairs(vm:GetDescendants()) do
-		if d:IsA("Model") then
-			local n = lower(d.Name)
-			if not (n:find("arm") or n:find("hand") or n:find("finger") or n:find("leg")) then
-				local score = 0
-				if isWeaponName(d.Name) then score += 10 end
-				if d:FindFirstChild("Muzzle", true) then score += 5 end
-				if d:FindFirstChild("Handle") then score += 2 end
-				local parts = 0
-				for _, p in ipairs(d:GetDescendants()) do
-					if p:IsA("BasePart") then parts += 1 end
-				end
-				if parts > 0 then score += 1 end
-				if score > bestScore then best, bestScore = d, score end
-			end
-		end
-	end
-	if best and bestScore >= 1 then return best end
-	return nil
-end
-
-local function findWeaponModel(name)
-	if Skin.modelCache[name] then
-		local m = Skin.modelCache[name]
-		if m and m.Parent then return m end
-	end
-	local target = normalize(name)
-	for _, d in ipairs(RS:GetDescendants()) do
-		if d:IsA("Model") and normalize(d.Name) == target and d:FindFirstChildWhichIsA("BasePart") then
-			Skin.modelCache[name] = d
-			return d
-		end
-	end
-	return nil
-end
-
-local function paint(model, skinName)
-	local skin
-	for _, s in ipairs(SKINS) do
-		if s.name == skinName then skin = s break end
-	end
-	if not skin then return end
-	for _, p in ipairs(model:GetDescendants()) do
-		if p:IsA("BasePart") then
-			if skin.color then p.Color = skin.color end
-			if skin.material then p.Material = skin.material end
-		end
-	end
-end
-
-local function clearSkin()
-	local a = Skin.applied
-	Skin.applied = nil
-	if not a then return end
-	if a.clone then a.clone:Destroy() end
-	if a.motor then a.motor:Destroy() end
-	if a.holder then a.holder:Destroy() end
-	if a.gun and a.gun.Parent then
-		for _, p in ipairs(a.gun:GetDescendants()) do
-			if p:IsA("BasePart") then
-				local v = a.orig and a.orig[p]
-				p.Transparency = v or 0
-			end
-		end
-	end
-end
-
-local function applySkin()
-	local vm = findViewmodel()
-	if not vm then return false end
-	local gun = findGunModel(vm)
-	if not gun then return false end
-
-	clearSkin()
-
-	local target = gun
-	local swap = false
-
-	if Config.SkinWeapon ~= "Current" then
-		local src = findWeaponModel(Config.SkinWeapon)
-		if src then
-			local clone = src:Clone()
-			local parts = {}
-			for _, p in ipairs(clone:GetDescendants()) do
-				if p:IsA("BasePart") then table.insert(parts, p) end
-			end
-			if #parts > 0 then
-				local primary = clone.PrimaryPart or parts[1]
-				clone.PrimaryPart = primary
-
-				for _, p in ipairs(parts) do
-					if p ~= primary then
-						local wc = new("WeldConstraint", { Part0 = primary, Part1 = p, Parent = primary })
-						wc.Name = "VW_Weld"
-					end
-				end
-
-				local joint
-				for _, d in ipairs(gun:GetDescendants()) do
-					if (d:IsA("Motor6D") or d:IsA("Weld")) and d.Part1 and d.Part1:IsDescendantOf(gun) then
-						joint = d
-						break
-					end
-				end
-
-				local holder = new("Folder", { Name = "VW_Skin", Parent = vm })
-				clone.Parent = holder
-				clone:PivotTo(gun:GetPivot())
-
-				if joint and joint.Part0 then
-					local m = new("Motor6D", {
-						Name = "VW_SkinMotor",
-						Part0 = joint.Part0,
-						Part1 = primary,
-						C0 = joint.C0,
-						C1 = joint.C1,
-						Parent = holder,
-					})
-					Skin.applied = { clone = clone, motor = m, holder = holder, gun = gun }
-				else
-					Skin.applied = { clone = clone, holder = holder, gun = gun }
-				end
-
-				local orig = {}
-				for _, p in ipairs(gun:GetDescendants()) do
-					if p:IsA("BasePart") then
-						orig[p] = p.Transparency
-						p.Transparency = 1
-					end
-				end
-				Skin.applied.orig = orig
-				target = clone
-				swap = true
-			end
-		end
-	end
-
-	if not Skin.applied then Skin.applied = { gun = gun } end
-	if Config.Skin ~= "Default" or swap then paint(target, Config.Skin) end
-	Skin.lastGun = gun
-	return true
-end
-
 -- ── бесконечные патроны ────────────────────────────────────────────
-local Ammo = { holders = {}, max = {} }
-local AMMO_PAT = "ammo|mag|clip|bullet|round|shell"
+local Ammo = { holders = {}, max = {}, seen = {}, gcTried = false, warned = false }
+local AMMO_PAT = "ammo|mag|clip|bullet|round|shell|patron"
+
+local function addHolder(obj, kind, name)
+	local set = Ammo.seen[obj]
+	if not set then
+		set = {}
+		Ammo.seen[obj] = set
+	end
+	if set[name] then return end
+	set[name] = true
+	table.insert(Ammo.holders, { obj = obj, kind = kind, name = name })
+end
+
+local function scanAmmo(container, depth)
+	if not container or depth < 0 then return end
+	for _, d in ipairs(container:GetChildren()) do
+		if d:IsA("NumberValue") or d:IsA("IntValue") then
+			if lower(d.Name):match(AMMO_PAT) then addHolder(d, "value", d.Name) end
+		end
+		for n, v in pairs(d:GetAttributes()) do
+			if typeof(v) == "number" and lower(n):match(AMMO_PAT) then addHolder(d, "attr", n) end
+		end
+		if depth > 0 then scanAmmo(d, depth - 1) end
+	end
+end
+
+local function scanGC()
+	if Ammo.gcTried or type(getgc) ~= "function" then return end
+	Ammo.gcTried = true
+	task.spawn(function()
+		pcall(function()
+			for _, obj in ipairs(getgc()) do
+				if typeof(obj) == "Instance" and (obj:IsA("NumberValue") or obj:IsA("IntValue")) then
+					if obj.Name ~= "" and lower(obj.Name):match(AMMO_PAT) then
+						addHolder(obj, "value", obj.Name)
+					end
+				end
+			end
+		end)
+	end)
+end
 
 local function collectAmmo()
 	Ammo.holders = {}
-	local function scanAttr(obj)
-		if not obj then return end
-		for n, v in pairs(obj:GetAttributes()) do
-			if typeof(v) == "number" and lower(n):match(AMMO_PAT) then
-				table.insert(Ammo.holders, { obj = obj, kind = "attr", name = n })
-			end
-		end
-	end
-	local function scanValues(obj)
-		if not obj then return end
-		for _, d in ipairs(obj:GetChildren()) do
-			if (d:IsA("NumberValue") or d:IsA("IntValue")) and lower(d.Name):match(AMMO_PAT) then
-				table.insert(Ammo.holders, { obj = d, kind = "value", name = d.Name })
-			end
-		end
-	end
+	Ammo.seen = {}
 
-	local vm = findViewmodel()
-	if vm then
-		for _, d in ipairs(vm:GetDescendants()) do
-			scanAttr(d)
-			scanValues(d)
-		end
-	end
-	scanAttr(LP)
-	scanValues(LP)
 	local ch = LP.Character
 	if ch then
-		scanAttr(ch)
-		scanValues(ch)
+		scanAmmo(ch, 4)
 		local tool = ch:FindFirstChildOfClass("Tool")
-		if tool then
-			scanAttr(tool)
-			scanValues(tool)
-		end
+		if tool then scanAmmo(tool, 4) end
 	end
+	local vm = findViewmodel()
+	if vm then scanAmmo(vm, 6) end
+	scanAmmo(LP:FindFirstChild("PlayerGui"), 5)
+	scanAmmo(LP:FindFirstChildOfClass("Backpack"), 3)
+	scanAmmo(LP, 1)
+
+	for n, v in pairs(LP:GetAttributes()) do
+		if typeof(v) == "number" and lower(n):match(AMMO_PAT) then addHolder(LP, "attr", n) end
+	end
+
+	if #Ammo.holders == 0 then scanGC() end
+	return #Ammo.holders
 end
 
 local function pinAmmo()
@@ -674,16 +640,16 @@ local function pinAmmo()
 		else
 			cur = h.obj.Value
 		end
-		if typeof(cur) == "number" then
+		if typeof(cur) == "number" and cur >= 0 then
 			local key = h.name
 			local mx = Ammo.max[key]
 			if not mx or cur > mx then
 				Ammo.max[key] = cur
 			elseif cur < mx then
 				if h.kind == "attr" then
-					h.obj:SetAttribute(h.name, mx)
+					pcall(function() h.obj:SetAttribute(h.name, mx) end)
 				else
-					h.obj.Value = mx
+					pcall(function() h.obj.Value = mx end)
 				end
 			end
 		end
@@ -698,8 +664,8 @@ local FONT   = Enum.Font.GothamMedium
 local FONTB  = Enum.Font.GothamBold
 
 local main = new("Frame", {
-	Size = UDim2.fromOffset(238, 388),
-	Position = UDim2.new(0.5, -119, 0.5, -194),
+	Size = UDim2.fromOffset(462, 344),
+	Position = UDim2.new(0.5, -231, 0.5, -172),
 	BackgroundColor3 = Color3.fromRGB(13, 14, 18),
 	BorderSizePixel = 0,
 	Visible = false,
@@ -766,58 +732,70 @@ local closeBtn = new("TextButton", {
 })
 new("UICorner", { CornerRadius = UDim.new(0, 6), Parent = closeBtn })
 
-local content = new("ScrollingFrame", {
+local cols = new("Frame", {
 	Size = UDim2.new(1, -16, 1, -50),
 	Position = UDim2.fromOffset(8, 44),
 	BackgroundTransparency = 1,
-	BorderSizePixel = 0,
-	ScrollBarThickness = 3,
-	ScrollBarImageColor3 = Color3.fromRGB(60, 62, 76),
-	CanvasSize = UDim2.new(0, 0, 0, 0),
-	AutomaticCanvasSize = Enum.AutomaticSize.Y,
 	Parent = main,
 })
-new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder, Parent = content })
+new("UIListLayout", {
+	FillDirection = Enum.FillDirection.Horizontal,
+	Padding = UDim.new(0, 8),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+	Parent = cols,
+})
 
-local order = 0
-local function section(title)
-	order += 1
+local colOrder, curCol, rowOrder = 0, nil, 0
+
+local function useColumn(title)
+	colOrder += 1
+	rowOrder = 0
+	local col = new("Frame", {
+		Size = UDim2.new(0, 104, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		LayoutOrder = colOrder,
+		Parent = cols,
+	})
+	new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder, Parent = col })
+	rowOrder += 1
 	new("TextLabel", {
-		Size = UDim2.new(1, 0, 0, 20),
+		Size = UDim2.new(1, 0, 0, 18),
 		BackgroundTransparency = 1,
 		Font = FONTB,
 		TextSize = 10,
 		TextColor3 = ACCENT,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Text = title,
-		LayoutOrder = order,
-		Parent = content,
+		LayoutOrder = rowOrder,
+		Parent = col,
 	})
+	curCol = col
 end
 
-local function row(text)
-	order += 1
-	local r = new("Frame", {
-		Size = UDim2.new(1, 0, 0, 28),
+local function colRow(height)
+	rowOrder += 1
+	return new("Frame", {
+		Size = UDim2.new(1, 0, 0, height),
 		BackgroundTransparency = 1,
-		LayoutOrder = order,
-		Parent = content,
+		LayoutOrder = rowOrder,
+		Parent = curCol,
 	})
-	new("TextLabel", {
-		Size = UDim2.new(1, -46, 1, 0),
-		BackgroundTransparency = 1,
-		Font = FONT,
-		TextSize = 12,
-		TextColor3 = TEXT,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Text = text,
-		Parent = r,
-	})
-	return r
 end
 
 local function toggle(text, default, cb)
-	local r = row(text)
+	local r = colRow(26)
+	new("TextLabel", {
+		Size = UDim2.new(1, -38, 1, 0),
+		BackgroundTransparency = 1,
+		Font = FONT,
+		TextSize = 11,
+		TextColor3 = TEXT,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextWrapped = true,
+		Text = text,
+		Parent = r,
+	})
 	local track = new("Frame", {
 		Size = UDim2.fromOffset(32, 17),
 		Position = UDim2.new(1, -32, 0.5, -8),
@@ -853,30 +831,19 @@ local function toggle(text, default, cb)
 		render()
 		cb(state)
 	end)
-	return function(v)
-		state = v
-		render()
-		cb(v)
-	end
 end
 
 local function slider(text, min, max, default, cb, fmt)
-	order += 1
-	local wrap = new("Frame", {
-		Size = UDim2.new(1, 0, 0, 34),
-		BackgroundTransparency = 1,
-		LayoutOrder = order,
-		Parent = content,
-	})
+	local wrap = colRow(32)
 	local function labelFor(v)
 		if fmt then return fmt(v) end
 		return text .. ": " .. v
 	end
 	local lbl = new("TextLabel", {
-		Size = UDim2.new(1, 0, 0, 14),
+		Size = UDim2.new(1, 0, 0, 13),
 		BackgroundTransparency = 1,
 		Font = FONT,
-		TextSize = 11,
+		TextSize = 10,
 		TextColor3 = MUTED,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Text = labelFor(default),
@@ -884,7 +851,7 @@ local function slider(text, min, max, default, cb, fmt)
 	})
 	local track = new("Frame", {
 		Size = UDim2.new(1, -4, 0, 4),
-		Position = UDim2.new(0, 2, 0, 22),
+		Position = UDim2.new(0, 2, 0, 20),
 		BackgroundColor3 = Color3.fromRGB(40, 42, 52),
 		BorderSizePixel = 0,
 		Parent = wrap,
@@ -898,12 +865,10 @@ local function slider(text, min, max, default, cb, fmt)
 	})
 	new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = fill })
 
-	local value = default
 	local dragging = false
-
 	local function set(fromX)
 		local rel = clamp((fromX - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
-		value = round(min + (max - min) * rel)
+		local value = round(min + (max - min) * rel)
 		fill.Size = UDim2.fromScale(rel, 1)
 		lbl.Text = labelFor(value)
 		cb(value)
@@ -911,7 +876,7 @@ local function slider(text, min, max, default, cb, fmt)
 
 	local hit = new("TextButton", {
 		Size = UDim2.new(1, 0, 0, 18),
-		Position = UDim2.new(0, 0, 0, 16),
+		Position = UDim2.new(0, 0, 0, 14),
 		BackgroundTransparency = 1,
 		Text = "",
 		Parent = wrap,
@@ -930,158 +895,49 @@ local function slider(text, min, max, default, cb, fmt)
 	end)
 end
 
-local function dropdown(text, options, default, cb)
-	order += 1
-	local wrap = new("Frame", {
-		Size = UDim2.new(1, 0, 0, 28),
-		BackgroundTransparency = 1,
-		AutomaticSize = Enum.AutomaticSize.Y,
-		LayoutOrder = order,
-		Parent = content,
-	})
-	local head = new("Frame", {
-		Size = UDim2.new(1, 0, 0, 28),
-		BackgroundTransparency = 1,
-		Parent = wrap,
-	})
-	new("TextLabel", {
-		Size = UDim2.new(0.5, 0, 1, 0),
-		BackgroundTransparency = 1,
-		Font = FONT,
-		TextSize = 12,
-		TextColor3 = TEXT,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Text = text,
-		Parent = head,
-	})
-	local valueLbl = new("TextLabel", {
-		Size = UDim2.new(0.5, -8, 1, 0),
-		Position = UDim2.new(0.5, 8, 0, 0),
-		BackgroundTransparency = 1,
-		Font = FONT,
-		TextSize = 11,
-		TextColor3 = ACCENT,
-		TextXAlignment = Enum.TextXAlignment.Right,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		Text = default,
-		Parent = head,
-	})
-	local list = new("ScrollingFrame", {
-		Size = UDim2.new(1, 0, 0, 0),
-		BackgroundColor3 = Color3.fromRGB(17, 18, 23),
-		BorderSizePixel = 0,
-		Visible = false,
-		ScrollBarThickness = 3,
-		CanvasSize = UDim2.new(0, 0, 0, 0),
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
-		Parent = wrap,
-	})
-	new("UICorner", { CornerRadius = UDim.new(0, 6), Parent = list })
-	new("UIListLayout", { Padding = UDim.new(0, 1), Parent = list })
-
-	local open = false
-	local function setOpen(v)
-		open = v
-		list.Visible = v
-		list.Size = UDim2.new(1, 0, 0, v and math.min(#options * 22, 132) or 0)
-	end
-
-	for _, opt in ipairs(options) do
-		local item = new("TextButton", {
-			Size = UDim2.new(1, -6, 0, 21),
-			BackgroundColor3 = Color3.fromRGB(17, 18, 23),
-			BorderSizePixel = 0,
-			Font = FONT,
-			TextSize = 11,
-			TextColor3 = MUTED,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			Text = "  " .. opt,
-			Parent = list,
-		})
-		new("UICorner", { CornerRadius = UDim.new(0, 4), Parent = item })
-		item.MouseEnter:Connect(function() item.BackgroundColor3 = Color3.fromRGB(30, 32, 40) end)
-		item.MouseLeave:Connect(function() item.BackgroundColor3 = Color3.fromRGB(17, 18, 23) end)
-		item.MouseButton1Click:Connect(function()
-			valueLbl.Text = opt
-			setOpen(false)
-			cb(opt)
-		end)
-	end
-
-	local headBtn = new("TextButton", {
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 1,
-		Text = "",
-		Parent = head,
-	})
-	headBtn.MouseButton1Click:Connect(function() setOpen(not open) end)
-end
-
--- наполнение меню
-section("ВИЗУАЛЫ")
-toggle("ESP противников", false, function(v)
+-- наполнение
+useColumn("ВИЗУАЛЫ")
+toggle("ESP игроков", false, function(v)
 	Config.ESP = v
 	if not v then destroyAllESP() end
 end)
-toggle("Бокс / хайлайт", true, function(v) Config.ESPBox = v end)
+toggle("ESP ботов / нпс", true, function(v) Config.ESPBots = v end)
+toggle("Бокс", true, function(v) Config.ESPBox = v end)
 toggle("Имя", true, function(v) Config.ESPName = v end)
 toggle("Хелсбар", true, function(v) Config.ESPHealth = v end)
-toggle("Оружие + дистанция", true, function(v) Config.ESPWeapon = v end)
-toggle("Игнорить союзников", true, function(v)
+toggle("Оружие + дист", true, function(v) Config.ESPWeapon = v end)
+toggle("Игнор союзных", true, function(v)
 	Config.IgnoreAllies = v
 	destroyAllESP()
 end)
-slider("Дистанция ESP", 50, 1500, 600, function(v) Config.ESPDist = v end)
+slider("Дистанция", 50, 1500, 600, function(v) Config.ESPDist = v end, function(v) return "Дист: " .. v .. "m" end)
 
-section("КАМЕРА")
-toggle("FOV (отдаление)", false, function(v) setFOV(v) end)
-slider("FOV множитель", 100, 200, 125, function(v)
+useColumn("КАМЕРА")
+toggle("FOV отдаление", false, function(v) setFOV(v) end)
+slider("Множитель", 100, 200, 125, function(v)
 	FOV.mult = v / 100
 	if Config.FOVOn then refreshFOV() end
 end, function(v) return "FOV: " .. v .. "%" end)
-toggle("Не мешать зуму / оптике", true, function(v)
+toggle("Не мешать зуму", true, function(v)
 	Config.FOVProtect = v
 	if Config.FOVOn then refreshFOV() end
 end)
 
-section("ВЫЖИВАНИЕ")
+useColumn("ВЫЖИВАНИЕ")
 toggle("Self revive (H)", true, function(v) Config.ReviveKey = v end)
-toggle("Авто-revive при падении", false, function(v) Config.AutoRevive = v end)
+toggle("Авто-revive", false, function(v) Config.AutoRevive = v end)
 
-section("ПАТРОНЫ")
-toggle("Бесконечный магазин", false, function(v)
+useColumn("ПАТРОНЫ")
+toggle("Беск. магазин", false, function(v)
 	Config.InfAmmo = v
 	if v then
-		collectAmmo()
-		notify("Магазин запинен")
+		local n = collectAmmo()
+		Ammo.warned = false
+		notify(n > 0 and ("Магазин запинен (" .. n .. ")") or "Счётчики не найдены, жду оружие")
 	else
 		Ammo.max = {}
 		notify("Магазин отпущен")
 	end
-end)
-
-section("СКИНЫ")
-toggle("Включить скинченджер", false, function(v)
-	Config.SkinOn = v
-	if v then
-		if applySkin() then notify("Скин применён") else notify("Видмодель не найдена", Color3.fromRGB(255, 120, 120)) end
-	else
-		clearSkin()
-	end
-end)
-dropdown("Модель оружия", WEAPONS, "Current", function(v)
-	Config.SkinWeapon = v
-	if Config.SkinOn then
-		if not applySkin() then notify("Модель не найдена в памяти", Color3.fromRGB(255, 120, 120)) end
-	end
-end)
-dropdown("Скин", (function()
-	local t = {}
-	for _, s in ipairs(SKINS) do table.insert(t, s.name) end
-	return t
-end)(), "Default", function(v)
-	Config.Skin = v
-	if Config.SkinOn then applySkin() end
 end)
 
 -- перетаскивание
@@ -1112,8 +968,8 @@ local function setMenu(v)
 	menuOpen = v
 	if v then
 		main.Visible = true
-		main.Size = UDim2.fromOffset(238, 368)
-		Tween:Create(main, TweenInfo.new(0.14), { Size = UDim2.fromOffset(238, 388) }):Play()
+		main.Size = UDim2.fromOffset(462, 324)
+		Tween:Create(main, TweenInfo.new(0.14), { Size = UDim2.fromOffset(462, 344) }):Play()
 	else
 		main.Visible = false
 	end
@@ -1151,26 +1007,25 @@ end)
 -- ── игроки ─────────────────────────────────────────────────────────
 for _, plr in ipairs(Players:GetPlayers()) do
 	if plr ~= LP then
-		plr.CharacterAdded:Connect(function() destroyESP(plr) end)
-		plr.CharacterRemoving:Connect(function() destroyESP(plr) end)
+		plr.CharacterAdded:Connect(function() if plr.Character then destroyESP(plr.Character) end end)
+		plr.CharacterRemoving:Connect(function() if plr.Character then destroyESP(plr.Character) end end)
 	end
 end
 
 Players.PlayerAdded:Connect(function(plr)
-	plr.CharacterAdded:Connect(function() destroyESP(plr) end)
-	plr.CharacterRemoving:Connect(function() destroyESP(plr) end)
+	plr.CharacterAdded:Connect(function() if plr.Character then destroyESP(plr.Character) end end)
+	plr.CharacterRemoving:Connect(function() if plr.Character then destroyESP(plr.Character) end end)
 end)
 
 Players.PlayerRemoving:Connect(function(plr)
-	destroyESP(plr)
+	if plr.Character then destroyESP(plr.Character) end
 end)
 
 LP.CharacterAdded:Connect(function()
 	task.wait(0.6)
-	clearSkin()
 	Ammo.max = {}
+	Ammo.gcTried = false
 	collectAmmo()
-	if Config.SkinOn then applySkin() end
 	if Config.FOVOn then refreshFOV() end
 end)
 
@@ -1180,33 +1035,31 @@ workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
 end)
 
 -- ── главный цикл ───────────────────────────────────────────────────
-local espAcc, ammoAcc, skinAcc, reviveAcc = 0, 0, 0, 0
+local espAcc, ammoAcc, reviveAcc, collectAcc = 0, 0, 0, 0
 
 RunService.RenderStepped:Connect(function(dt)
 	espAcc += dt
 	ammoAcc += dt
-	skinAcc += dt
 	reviveAcc += dt
+	collectAcc += dt
 
 	if espAcc >= 0.1 then
 		espAcc = 0
 		pcall(espTick)
 	end
 
-	if Config.InfAmmo and ammoAcc >= 0.033 then
-		ammoAcc = 0
-		if #Ammo.holders == 0 then collectAmmo() end
-		pcall(pinAmmo)
-	end
-
-	if Config.SkinOn and skinAcc >= 0.4 then
-		skinAcc = 0
-		local vm = findViewmodel()
-		local gun = findGunModel(vm)
-		if gun and (gun ~= Skin.lastGun or not Skin.applied or (Skin.applied.clone and not Skin.applied.clone.Parent)) then
-			pcall(applySkin)
-		elseif gun then
-			Skin.lastGun = gun
+	if Config.InfAmmo then
+		if collectAcc >= 1.5 then
+			collectAcc = 0
+			pcall(collectAmmo)
+			if #Ammo.holders == 0 and not Ammo.warned then
+				Ammo.warned = true
+				notify("Патроны: счётчик не найден", Color3.fromRGB(255, 170, 90))
+			end
+		end
+		if ammoAcc >= 0.033 then
+			ammoAcc = 0
+			pcall(pinAmmo)
 		end
 	end
 
@@ -1215,7 +1068,6 @@ RunService.RenderStepped:Connect(function(dt)
 		if isDowned() then selfRevive(true) end
 	end
 
-	-- резервный режим FOV, если хук недоступен
 	if Config.FOVOn and not FOV.installed then
 		local cam = workspace.CurrentCamera
 		if cam then
